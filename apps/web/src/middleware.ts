@@ -3,7 +3,9 @@ import { NextResponse } from "next/server";
 import { SESSION_COOKIE, isLoopbackHost } from "@flutter-software/shared";
 
 const PUBLIC = new Set(["/login", "/register", "/verify", "/sso"]);
-const PUBLIC_FILE = /\.(?:ico|png|jpe?g|gif|webp|svg|woff2?)$/i;
+// Static files served from /public. `.webmanifest` must be reachable signed-out
+// or the browser's install/icon lookup gets redirected to /login.
+const PUBLIC_FILE = /\.(?:ico|png|jpe?g|gif|webp|svg|woff2?|webmanifest)$/i;
 
 function asUrl(value: string, base?: string) {
   try {
@@ -94,6 +96,6 @@ export function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:ico|png|jpe?g|gif|webp|svg)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:ico|png|jpe?g|gif|webp|svg|webmanifest)$).*)",
   ],
 };

@@ -5,7 +5,8 @@ import { api } from "@/lib/api";
 import { DEFAULT_CONSOLE_TAG, DEFAULT_SITE_NAME, normalizeConsoleTag } from "@flutter-software/shared";
 
 export { DEFAULT_CONSOLE_TAG, DEFAULT_SITE_NAME };
-export const DEFAULT_LOGO_SRC = "/flutter-logo.png";
+/** Built-in mark shown when the operator hasn't uploaded a logo. SVG so it stays sharp at any size. */
+export const DEFAULT_LOGO_SRC = "/flutter-logo.svg";
 
 export type Branding = {
   siteName: string;

@@ -69,10 +69,16 @@ export const metadata = {
   title: "Flutter",
   description:
     "Self-hosted game-server control panel. Flutter is the product name — not Google Flutter.",
+  // Favicon set from the Flutter Panel brand kit: SVG for modern browsers,
+  // a multi-size .ico as the fallback, and a dark-tile PNG for iOS home screens.
   icons: {
-    icon: "/flutter-logo.png",
-    apple: "/flutter-logo.png",
+    icon: [
+      { url: "/favicon.svg", type: "image/svg+xml" },
+      { url: "/favicon.ico", sizes: "48x48" },
+    ],
+    apple: "/apple-touch-icon.png",
   },
+  manifest: "/site.webmanifest",
 };
 
 /**
