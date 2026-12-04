@@ -165,6 +165,8 @@ export function createApp() {
       data: {
         ...setup,
         sso: await settings.publicOidc(),
+        // Lets /login and /register hide sign-up when an admin turned it off.
+        registration: await settings.getRegistration(),
         telemetry: { anonymous: await telemetry.anonymousTelemetryActive() },
       },
     });
@@ -703,6 +705,10 @@ export function createApp() {
     await requireAdmin(c);
     return c.json({ data: await settings.updateOidc(await c.req.json()) });
   });
+  app.patch("/admin/settings/registration", async (c) => {
+    await requireAdmin(c);
+    return c.json({ data: await settings.updateRegistration(await c.req.json()) });
+  });
   app.patch("/admin/settings/telemetry", async (c) => {
     await requireAdmin(c);
     return c.json({ data: await settings.updateTelemetry(await c.req.json()) });
@@ -827,6 +833,10 @@ export function createApp() {
     return c.json({
       data: { user: await auth.updateUser(c.req.param("id"), await c.req.json(), session.user.id) },
     });
+  });
+  app.delete("/admin/users/:id", async (c) => {
+    const session = await requireAdmin(c);
+    return c.json({ data: await auth.deleteUser(c.req.param("id"), session.user.id) });
   });
   app.get("/admin/locations", async (c) => {
     await requireAdmin(c);

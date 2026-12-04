@@ -1,4 +1,4 @@
-export const PANEL_VERSION = "0.2.74";
+export const PANEL_VERSION = "0.2.75";
 
 export const SESSION_COOKIE = "flutter_session";
 export const CSRF_COOKIE = "flutter_csrf";
@@ -11,6 +11,10 @@ export const PASSWORD_MAX_LENGTH = 128;
 
 export const INVITE_TTL_MS = 1000 * 60 * 60 * 24 * 7;
 export const EMAIL_VERIFY_TTL_MS = 1000 * 60 * 10;
+/** How long an unconfirmed self-registration is kept before it's discarded. */
+export const PENDING_REGISTRATION_TTL_MS = 1000 * 60 * 60 * 24;
+/** Wrong codes allowed per emailed code before it stops working and a new one is needed. */
+export const EMAIL_VERIFY_MAX_ATTEMPTS = 5;
 export const TOTP_CHALLENGE_TTL_MS = 1000 * 60 * 5;
 export const SSO_LOGIN_TTL_MS = 1000 * 60;
 export const SSO_LOGIN_TOKEN_PREFIX = "flsso_";

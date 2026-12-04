@@ -1,7 +1,9 @@
 import { randomInt } from "node:crypto";
 import {
+  EMAIL_VERIFY_MAX_ATTEMPTS,
   EMAIL_VERIFY_TTL_MS,
   FlutterError,
+  PENDING_REGISTRATION_TTL_MS,
   adminUserCreateSchema,
   adminUserUpdateSchema,
   changePasswordSchema,
@@ -17,7 +19,7 @@ import {
   verifyEmailSchema,
 } from "@flutter-software/shared";
 import type { Context } from "hono";
-import { User } from "../db/models";
+import { ApiKey, PendingRegistration, Server, Session, SsoLoginToken, Subuser, User } from "../db/models";
 import {
   dummyPasswordHash,
   hashPassword,
@@ -38,9 +40,10 @@ import {
 } from "./session";
 import { resolveSmtp, sendVerificationEmail } from "../mail";
 import { attachPendingSubusers } from "../subusers";
+import { revokeUserServerAccess } from "../panel-hub";
 import { env } from "../env";
-import { getSiteName, publicOidc } from "../settings";
-import { requestIp } from "../activity";
+import { getRegistration, getSiteName, publicOidc } from "../settings";
+import { recordActivity, requestIp } from "../activity";
 import {
   generateTotpSecret,
   otpauthUrl,
@@ -101,6 +104,147 @@ async function issueVerificationCode(
   }
 }
 
+/* ---- Pending registrations ----------------------------------------------- *
+ *
+ * With email verification on, signing up does not create a user. It stores a
+ * PendingRegistration (username, password hash, code) and emails the code.
+ * Only a correct code turns it into a real User. Until then the username and
+ * email stay free, nothing shows up in the admin list, and abandoned sign-ups
+ * expire on their own after PENDING_REGISTRATION_TTL_MS.
+ *
+ * Users created as "unverified" by panels older than 0.2.75 still go through
+ * the legacy emailVerified path in login / verifyEmail / resendVerification.
+ */
+
+/** Shape of a PendingRegistration document (models are typed as Model<any>). */
+type PendingDoc = {
+  _id: { toString(): string };
+  email: string;
+  username: string;
+  passwordHash: string;
+  codeHash: string | null;
+  codeExpiresAt: Date | null;
+  attempts: number;
+  expiresAt: Date;
+  save: () => Promise<unknown>;
+};
+
+function pendingExpired(row: { expiresAt: Date }) {
+  return row.expiresAt.getTime() <= Date.now();
+}
+
+/** Emails a fresh code for a pending sign-up, unless one went out in the last 45s. */
+async function sendPendingCode(row: PendingDoc, c: Context) {
+  const remaining = (row.codeExpiresAt?.getTime() ?? 0) - Date.now();
+  // Same refresh-spam guard as issueVerificationCode: the code they were just
+  // sent still works, so don't send another.
+  if (row.codeHash && remaining > EMAIL_VERIFY_TTL_MS - 45_000) return;
+
+  const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+  row.codeHash = sha256(code);
+  row.codeExpiresAt = new Date(Date.now() + EMAIL_VERIFY_TTL_MS);
+  row.attempts = 0;
+  await row.save();
+
+  const sent = await sendVerificationEmail({
+    to: row.email,
+    code,
+    ip: requestIp(c) ?? undefined,
+    userAgent: c.req.header("user-agent") ?? undefined,
+  });
+  if (!sent) {
+    throw FlutterError.unavailable("Could not send a verification email. Ask an administrator to configure SMTP.");
+  }
+}
+
+/**
+ * Turns a confirmed pending sign-up into a real, signed-in user.
+ *
+ * Settings and names are re-checked here because time has passed since the
+ * sign-up: an admin may have closed registration, and since pending rows
+ * reserve nothing, someone else may have claimed the username meanwhile.
+ * Every refusal deletes the pending row so the person starts clean.
+ */
+async function completePending(c: Context, row: PendingDoc): Promise<AuthPayload> {
+  const discard = () => PendingRegistration.deleteOne({ _id: row._id });
+
+  if (!(await getRegistration()).enabled) {
+    await discard();
+    throw FlutterError.forbidden("Registration is disabled. Ask an administrator to create an account for you.");
+  }
+
+  const clash = await User.findOne({ $or: [{ username: row.username }, { email: row.email }] });
+  if (clash) {
+    await discard();
+    throw FlutterError.conflict(
+      clash.email === row.email
+        ? "An account with this email already exists. Sign in instead."
+        : "Someone took that username while you were confirming. Register again with a different one.",
+    );
+  }
+
+  let created;
+  try {
+    created = await User.create({
+      username: row.username,
+      email: row.email,
+      passwordHash: row.passwordHash,
+      role: "user",
+      emailVerified: true,
+    });
+  } catch (error) {
+    // Lost a race with another sign-up for the same name (unique index).
+    if ((error as { code?: number }).code === 11000) {
+      await discard();
+      throw FlutterError.conflict("Username or email is already taken. Register again.");
+    }
+    throw error;
+  }
+  await discard();
+
+  await createSession(c, created._id.toString(), true);
+  await attachPendingSubusers(created);
+  return { user: publicUser(created), needsVerification: false };
+}
+
+/**
+ * Checks a code against a pending sign-up. The attempt is counted atomically
+ * *before* comparing, so even parallel guesses get at most
+ * EMAIL_VERIFY_MAX_ATTEMPTS tries per emailed code.
+ */
+async function confirmPending(c: Context, row: PendingDoc, code: string): Promise<AuthPayload> {
+  if (pendingExpired(row)) {
+    await PendingRegistration.deleteOne({ _id: row._id });
+    throw FlutterError.validation("This sign-up expired. Register again.");
+  }
+  if (!row.codeHash || !row.codeExpiresAt) {
+    throw FlutterError.validation("Too many wrong codes. Request a new one.");
+  }
+  if (row.codeExpiresAt.getTime() < Date.now()) {
+    throw FlutterError.validation("That code has expired. Request a new one.");
+  }
+
+  const counted = await PendingRegistration.findOneAndUpdate(
+    { _id: row._id, codeHash: row.codeHash, attempts: { $lt: EMAIL_VERIFY_MAX_ATTEMPTS } },
+    { $inc: { attempts: 1 } },
+    { new: true },
+  );
+  if (!counted?.codeHash) {
+    throw FlutterError.validation("Too many wrong codes. Request a new one.");
+  }
+
+  if (!tokenEquals(counted.codeHash, sha256(code))) {
+    if (counted.attempts >= EMAIL_VERIFY_MAX_ATTEMPTS) {
+      // Burn the code so further guesses are pointless until a resend.
+      await PendingRegistration.updateOne({ _id: row._id }, { $set: { codeHash: null, codeExpiresAt: null } });
+      throw FlutterError.validation("Too many wrong codes. Request a new one.");
+    }
+    throw FlutterError.validation("Invalid or expired code");
+  }
+
+  return completePending(c, counted);
+}
+
 export async function setupStatus() {
   const userCount = await User.countDocuments();
   return { initialized: userCount > 0, userCount };
@@ -115,10 +259,27 @@ export async function register(c: Context, body: unknown): Promise<AuthPayload> 
   if (passwordError) throw FlutterError.validation(passwordError);
 
   const setup = await setupStatus();
-  // Empty panel → first account is the admin, no email required. After that we
-  // refuse to create users if SMTP isn't up so we don't leave orphan rows.
+  // Empty panel → first account is the admin, no email required and no
+  // registration settings apply (there's nobody to change them yet).
   const role = setup.initialized ? "user" : "admin";
+  const registration = await getRegistration();
+  const mustVerify = setup.initialized && registration.requireEmailVerification;
   const email = parsed.data.email.toLowerCase();
+
+  if (setup.initialized) {
+    // Gate before the duplicate lookup, so a closed panel doesn't reveal which
+    // usernames and emails already exist, and before any row is written.
+    if (!registration.enabled) {
+      throw FlutterError.forbidden("Registration is disabled. Ask an administrator to create an account for you.");
+    }
+    const sso = await publicOidc();
+    if (!sso.passwordLogin) {
+      throw FlutterError.forbidden("Password registration is disabled. Use single sign-on.");
+    }
+    // With verification on we refuse to create users if SMTP isn't up, so we
+    // don't leave rows behind that can never be confirmed.
+    if (mustVerify) await requireSmtp();
+  }
 
   const existing = await User.findOne({
     $or: [{ username: parsed.data.username }, { email }],
@@ -127,34 +288,41 @@ export async function register(c: Context, body: unknown): Promise<AuthPayload> 
     throw FlutterError.conflict("Username or email is already taken");
   }
 
-  if (setup.initialized) {
-    const sso = await publicOidc();
-    if (!sso.passwordLogin) {
-      throw FlutterError.forbidden("Password registration is disabled. Use single sign-on.");
-    }
-    await requireSmtp();
-  }
+  const passwordHash = await hashPassword(parsed.data.password);
 
-  const created = await User.create({
-    username: parsed.data.username,
-    email,
-    passwordHash: await hashPassword(parsed.data.password),
-    role,
-    emailVerified: !setup.initialized,
-    emailVerifyHash: null,
-    emailVerifyExpiresAt: null,
-  });
-
-  if (!setup.initialized) {
+  // No verification step: the account is complete, sign it in straight away.
+  if (!mustVerify) {
+    const created = await User.create({
+      username: parsed.data.username,
+      email,
+      passwordHash,
+      role,
+      emailVerified: true,
+    });
     await createSession(c, created._id.toString(), true);
     await attachPendingSubusers(created);
     return { user: publicUser(created), needsVerification: false };
   }
 
+  // Verification on: park the sign-up until the code comes back. One pending
+  // row per email, so signing up again replaces the details and restarts the
+  // 24h clock. A code sent in the last 45s is kept rather than re-sent.
+  const pending = await PendingRegistration.findOneAndUpdate(
+    { email },
+    {
+      $set: {
+        username: parsed.data.username,
+        passwordHash,
+        expiresAt: new Date(Date.now() + PENDING_REGISTRATION_TTL_MS),
+      },
+    },
+    { upsert: true, new: true, setDefaultsOnInsert: true },
+  );
   try {
-    await issueVerificationCode(created, c, { force: true });
+    await sendPendingCode(pending, c);
   } catch (error) {
-    await User.deleteOne({ _id: created._id });
+    // Nobody can confirm a code that never arrived; don't keep the row.
+    await PendingRegistration.deleteOne({ _id: pending._id });
     throw error;
   }
 
@@ -178,6 +346,25 @@ export async function login(c: Context, body: unknown): Promise<AuthPayload> {
   });
 
   if (!user) {
+    // Someone who signed up but never confirmed has no user yet. With the right
+    // password, send them on to the code step (or straight in, if an admin
+    // has since turned verification off).
+    const pending = await PendingRegistration.findOne({
+      $or: [{ email: identifier.toLowerCase() }, { username: identifier }],
+    }).sort({ updatedAt: -1 });
+    if (pending && !pendingExpired(pending)) {
+      if (await verifyPassword(pending.passwordHash, parsed.data.password)) {
+        const registration = await getRegistration();
+        if (!registration.requireEmailVerification) return completePending(c, pending);
+        if (!registration.enabled) {
+          await PendingRegistration.deleteOne({ _id: pending._id });
+          throw FlutterError.forbidden("Registration is disabled. Ask an administrator to create an account for you.");
+        }
+        await sendPendingCode(pending, c);
+        return { user: null, needsVerification: true, email: pending.email };
+      }
+      throw FlutterError.unauthorized("Invalid login or password");
+    }
     // Same argon2 work as a real password check so usernames aren't enumerable
     // from response timing.
     await verifyPassword(await dummyPasswordHash(), parsed.data.password);
@@ -190,8 +377,18 @@ export async function login(c: Context, body: unknown): Promise<AuthPayload> {
   }
 
   if (!isVerified(user)) {
-    await issueVerificationCode(user, c);
-    return { user: null, needsVerification: true, email: user.email };
+    const registration = await getRegistration();
+    if (registration.requireEmailVerification) {
+      await issueVerificationCode(user, c);
+      return { user: null, needsVerification: true, email: user.email };
+    }
+    // Legacy unverified user (created before 0.2.75) and an admin has since
+    // turned verification off. The password is already proven, so finish the
+    // account instead of stranding it behind a code the panel no longer asks for.
+    user.emailVerified = true;
+    user.emailVerifyHash = null;
+    user.emailVerifyExpiresAt = null;
+    await user.save();
   }
 
   if (user.totpEnabled) {
@@ -223,6 +420,10 @@ export async function verifyEmail(c: Context, body: unknown): Promise<AuthPayloa
   }
 
   const email = parsed.data.email.toLowerCase();
+  const pending = await PendingRegistration.findOne({ email });
+  if (pending) return confirmPending(c, pending, parsed.data.code);
+
+  // Legacy path: an unverified user created before 0.2.75.
   const user = await User.findOne({ email });
   if (!user || isVerified(user) || !user.emailVerifyHash || !user.emailVerifyExpiresAt) {
     throw FlutterError.validation("Invalid or expired code");
@@ -251,6 +452,17 @@ export async function resendVerification(c: Context, body: unknown) {
   }
 
   const email = parsed.data.email.toLowerCase();
+  // Always { ok: true }, so this can't be used to probe which emails signed up.
+  const pending = await PendingRegistration.findOne({ email });
+  if (pending) {
+    if (pendingExpired(pending)) {
+      await PendingRegistration.deleteOne({ _id: pending._id });
+      return { ok: true };
+    }
+    await sendPendingCode(pending, c);
+    return { ok: true };
+  }
+
   const user = await User.findOne({ email });
   if (!user || isVerified(user)) {
     return { ok: true };
@@ -595,4 +807,67 @@ export async function updateUser(id: string, body: unknown, actorId: string) {
   row.role = nextRole;
   await row.save();
   return publicUser(row);
+}
+
+/**
+ * Admin → Users → Edit → Delete user.
+ *
+ * Refuses rather than cascades when deleting would destroy something:
+ * - your own account (you'd lock yourself out mid-request),
+ * - the last administrator (nobody could manage the panel afterwards),
+ * - anyone who still owns servers. Servers hold game data on a node and need
+ *   a real teardown, so they must be deleted or moved to another owner first.
+ *
+ * Everything that only exists for this account goes with it: sessions (so any
+ * open browser is signed out on its next request), API keys, one-time SSO
+ * links and subuser memberships. Pending invites sent *by* this user stay
+ * valid, since the server owner still wants those people. Server activity
+ * logs keep their entries for audit.
+ */
+export async function deleteUser(id: string, actorId: string) {
+  if (!/^[a-fA-F0-9]{24}$/.test(id)) throw FlutterError.notFound("User not found");
+  const row = await User.findById(id);
+  if (!row) throw FlutterError.notFound("User not found");
+
+  if (id === actorId) {
+    throw FlutterError.conflict("You cannot delete your own account");
+  }
+  if (row.role === "admin") {
+    const admins = await User.countDocuments({ role: "admin" });
+    if (admins <= 1) throw FlutterError.conflict("Cannot delete the last administrator");
+  }
+
+  const owned = await Server.countDocuments({ ownerId: row._id });
+  if (owned > 0) {
+    throw FlutterError.conflict(
+      `${row.username} still owns ${owned} server${owned === 1 ? "" : "s"}. Delete them or change their owner first.`,
+    );
+  }
+
+  // Collect memberships first so each server's activity log can say who left.
+  const memberships = await Subuser.find({ userId: row._id }).select("serverId email");
+
+  // Delete the user first: if it fails, nothing else has changed. If a cleanup
+  // below fails, the leftovers point at a user that no longer exists, so they
+  // can't be used to authenticate.
+  await User.deleteOne({ _id: row._id });
+  await Promise.all([
+    Session.deleteMany({ userId: row._id }),
+    ApiKey.deleteMany({ userId: row._id }),
+    SsoLoginToken.deleteMany({ userId: row._id }),
+    Subuser.deleteMany({ userId: row._id }),
+  ]);
+
+  for (const membership of memberships) {
+    // Stop live status events for servers they were a subuser on.
+    revokeUserServerAccess(row._id.toString(), membership.serverId.toString());
+    recordActivity({
+      serverId: membership.serverId.toString(),
+      event: "user.delete",
+      category: "users",
+      properties: { email: membership.email },
+    });
+  }
+
+  return { ok: true, id };
 }

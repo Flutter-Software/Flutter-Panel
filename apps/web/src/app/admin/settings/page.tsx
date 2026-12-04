@@ -36,6 +36,7 @@ import { confirm } from "@/components/confirm-dialog";
 import { UpdatesSection, type UpdateStatus } from "./updates-section";
 import { IdentityStudio } from "./identity-studio";
 import { TelemetrySection, type TelemetryPublic } from "./telemetry-section";
+import { RegistrationSection, type RegistrationDraft, type RegistrationPublic } from "./registration-section";
 import {
   CopyField,
   parseSettingsSection,
@@ -148,7 +149,13 @@ export default function AdminSettingsPage() {
   const { user } = useAuth();
   const { reload: reloadBranding } = useBranding();
   const { data, error: loadError, reload } = useQuery<{
-    data: { smtp: SmtpPublic; oidc: OidcPublic; branding: BrandingPublic; telemetry: TelemetryPublic };
+    data: {
+      smtp: SmtpPublic;
+      oidc: OidcPublic;
+      branding: BrandingPublic;
+      telemetry: TelemetryPublic;
+      registration: RegistrationPublic;
+    };
   }>("/api/v1/admin/settings");
   // Reported by <UpdatesSection>, which owns the update polling; drives the tab badge.
   const [update, setUpdate] = useState<UpdateStatus | null>(null);
@@ -156,6 +163,7 @@ export default function AdminSettingsPage() {
   const oidc = data?.data.oidc;
   const branding = data?.data.branding;
   const telemetry = data?.data.telemetry;
+  const registration = data?.data.registration;
   const [section, setSection] = useState<SettingsSection>("branding");
   const [error, setError] = useState<string | null>(null);
 
@@ -194,6 +202,7 @@ export default function AdminSettingsPage() {
   const [copiedUri, setCopiedUri] = useState(false);
 
   const [telemetryPending, setTelemetryPending] = useState(false);
+  const [registrationPending, setRegistrationPending] = useState(false);
 
   /* ---- Load / reset: copy the saved values into the form ---------------- */
 
@@ -540,6 +549,37 @@ export default function AdminSettingsPage() {
     }
   }
 
+  /* ---- Registration (saves immediately) ------------------------------------- */
+
+  async function onSaveRegistration(next: RegistrationDraft) {
+    setError(null);
+    setRegistrationPending(true);
+    try {
+      await api("/api/v1/admin/settings/registration", {
+        method: "PATCH",
+        body: JSON.stringify(next),
+      });
+      await reload();
+      const changedOpen = next.enabled !== registration?.enabled;
+      toast(
+        changedOpen
+          ? next.enabled
+            ? "Registration opened."
+            : "Registration closed. Only admins can add users now."
+          : next.requireEmailVerification
+            ? "New accounts must verify their email."
+            : "Email verification turned off.",
+        "success",
+      );
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Save failed");
+      return false;
+    } finally {
+      setRegistrationPending(false);
+    }
+  }
+
   /* ---- Derived status (from *saved* values, not the draft) ------------------- */
 
   const updateState: { tone: SettingsTone; status: string } =
@@ -587,7 +627,7 @@ export default function AdminSettingsPage() {
 
   const pane: Record<SettingsSection, { title: string; description: string }> = {
     branding: { title: "General", description: "Your panel's name, logo and console prefix." },
-    sso: { title: "Authentication", description: "How people sign in: passwords, single sign-on, or both." },
+    sso: { title: "Authentication", description: "Who can create an account, and how people sign in: passwords, single sign-on, or both." },
     mail: { title: "Email", description: "The mail server used for invites, verification links and password resets." },
     updates: { title: "Updates", description: "Keep this panel on the latest release." },
     telemetry: { title: "Telemetry", description: "Anonymous crash and usage reports that help improve Flutter." },
@@ -772,6 +812,17 @@ export default function AdminSettingsPage() {
 
               <button type="submit" hidden aria-hidden tabIndex={-1} />
             </form>
+          ) : null}
+
+          {section === "sso" ? (
+            <div className="mb-5">
+              <RegistrationSection
+                registration={registration}
+                pending={registrationPending}
+                onSave={onSaveRegistration}
+                onOpenMail={() => void selectSection("mail")}
+              />
+            </div>
           ) : null}
 
           {section === "sso" ? (

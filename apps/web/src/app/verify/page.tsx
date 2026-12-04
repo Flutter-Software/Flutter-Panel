@@ -20,7 +20,7 @@ function VerifyContent() {
         <>
           <AuthHeading title="Check your email">
             We sent a 6-digit code to <span className="font-medium text-foreground">{email}</span>. It
-            expires in 10 minutes.
+            expires in 10 minutes. Your account is created once you enter it.
           </AuthHeading>
           <VerifyEmailForm
             email={email}

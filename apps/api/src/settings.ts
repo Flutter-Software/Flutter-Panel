@@ -3,6 +3,7 @@ import {
   brandingUpdateSchema,
   DEFAULT_CONSOLE_TAG,
   oidcSettingsSchema,
+  registrationSettingsSchema,
   smtpSettingsSchema,
   smtpTestSchema,
   telemetryUpdateSchema,
@@ -241,6 +242,49 @@ function publicOidcDto(stored: OidcFields, resolved: ResolvedOidc | null) {
   };
 }
 
+/* ---- Registration -------------------------------------------------------- */
+
+export type RegistrationFields = {
+  enabled: boolean;
+  requireEmailVerification: boolean;
+};
+
+/** Missing keys fall back to the defaults (open, verified), so old rows behave as before. */
+function fromRegistrationDoc(doc: Record<string, unknown> | undefined | null): RegistrationFields {
+  return {
+    enabled: doc?.enabled !== false,
+    requireEmailVerification: doc?.requireEmailVerification !== false,
+  };
+}
+
+/** Saved registration settings. Read on every register / login / SSO call. */
+export async function getRegistration(): Promise<RegistrationFields> {
+  const row = await PanelSettings.findOne({ key: KEY });
+  return fromRegistrationDoc(row?.registration as Record<string, unknown> | undefined);
+}
+
+/**
+ * Admin DTO. `smtpConfigured` lets the UI warn that verification can't send
+ * codes yet, since in that state every public sign-up would fail.
+ */
+async function registrationDto(fields: RegistrationFields) {
+  return { ...fields, smtpConfigured: Boolean(await resolveSmtp()) };
+}
+
+export async function updateRegistration(body: unknown) {
+  const parsed = registrationSettingsSchema.safeParse(body);
+  if (!parsed.success) throw FlutterError.validation("Invalid registration settings", parsed.error.flatten());
+  const row = await loadRow();
+  const next: RegistrationFields = {
+    enabled: parsed.data.enabled,
+    requireEmailVerification: parsed.data.requireEmailVerification,
+  };
+  row.registration = next;
+  row.markModified("registration");
+  await row.save();
+  return { registration: await registrationDto(next) };
+}
+
 export async function publicOidc() {
   const stored = await oidcFromDatabase();
   const resolved = await resolveOidc();
@@ -284,6 +328,7 @@ export async function getSettings() {
     oidc: publicOidcDto(oidc, oidcResolved),
     branding: brandingDto(row),
     telemetry: await getTelemetryPublic(),
+    registration: await registrationDto(fromRegistrationDoc(row.registration as Record<string, unknown> | undefined)),
   };
 }
 

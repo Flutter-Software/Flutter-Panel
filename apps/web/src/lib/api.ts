@@ -218,6 +218,8 @@ export type SetupResponse = {
     initialized: boolean;
     userCount: number;
     sso?: { enabled: boolean; buttonLabel: string; passwordLogin: boolean };
+    /** Public sign-up switch from Admin → Settings → Authentication. Absent on older panels. */
+    registration?: { enabled: boolean; requireEmailVerification: boolean };
     telemetry?: { anonymous: boolean };
   };
 };

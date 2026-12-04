@@ -6,7 +6,7 @@ import * as client from "openid-client";
 import { User } from "../db/models";
 import { env } from "../env";
 import { log } from "../log";
-import { oidcRedirectUri, resolveOidc } from "../settings";
+import { getRegistration, oidcRedirectUri, resolveOidc } from "../settings";
 import { attachPendingSubusers } from "../subusers";
 import { hashPassword, randomToken } from "./crypto";
 import { authCookieOptions, createSession } from "./session";
@@ -29,8 +29,11 @@ function appOrigin() {
   return env().APP_URL.replace(/\/+$/, "");
 }
 
-function loginErrorUrl() {
-  return `${appOrigin()}/login?error=sso`;
+/** Thrown when SSO would have to create an account but registration is off. */
+class RegistrationClosedError extends Error {}
+
+function loginErrorUrl(reason: "sso" | "sso-no-account" = "sso") {
+  return `${appOrigin()}/login?error=${reason}`;
 }
 
 function safeNext(value: string | undefined | null) {
@@ -213,7 +216,7 @@ export async function finishOidc(c: Context) {
   } catch (error) {
     clear();
     log("warn", "oidc callback failed", { error });
-    return c.redirect(loginErrorUrl());
+    return c.redirect(loginErrorUrl(error instanceof RegistrationClosedError ? "sso-no-account" : "sso"));
   }
 }
 
@@ -241,6 +244,12 @@ async function linkOrCreateUser(input: { email: string; sub: string; issuer: str
   }
 
   const userCount = await User.countDocuments();
+  // "Registration off" also closes the SSO side door: people the IdP knows
+  // but the panel doesn't must be created by an admin first. The very first
+  // account is always allowed, so a fresh panel can still be claimed via SSO.
+  if (userCount > 0 && !(await getRegistration()).enabled) {
+    throw new RegistrationClosedError("Registration is disabled; SSO cannot create new accounts");
+  }
   return User.create({
     username: await uniqueUsername(input.preferred || input.email),
     email: input.email,

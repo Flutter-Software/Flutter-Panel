@@ -28,6 +28,31 @@ userSchema.index(
   },
 );
 
+/**
+ * A self-registration waiting on its email code. Nothing here is a user yet:
+ * it doesn't reserve the username or email, never appears in the admin user
+ * list, and can't sign in. Confirming the code turns it into a real `User`
+ * and deletes this row. One row per email; signing up again with the same
+ * address replaces it. MongoDB's TTL monitor deletes abandoned rows once
+ * `expiresAt` passes (the code also checks it, as the monitor runs ~60s late).
+ */
+const pendingRegistrationSchema = new Schema(
+  {
+    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    username: { type: String, required: true, index: true },
+    passwordHash: { type: String, required: true },
+    /** sha256 of the current 6-digit code; null after too many wrong tries. */
+    codeHash: { type: String, default: null },
+    codeExpiresAt: { type: Date, default: null },
+    /** Wrong codes entered against the current code. Reset when a new code is sent. */
+    attempts: { type: Number, required: true, default: 0 },
+    expiresAt: { type: Date, required: true },
+  },
+  { timestamps: true },
+);
+
+pendingRegistrationSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
 const sessionSchema = new Schema(
   {
     userId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
@@ -221,6 +246,12 @@ const panelSettingsSchema = new Schema(
       allowedDomains: { type: String, default: "" },
       passwordLogin: { type: Boolean, default: true },
     },
+    // Public sign-up controls. Defaults keep the pre-0.2.75 behaviour: open
+    // registration, and every self-registered account confirms its email.
+    registration: {
+      enabled: { type: Boolean, default: true },
+      requireEmailVerification: { type: Boolean, default: true },
+    },
     siteName: { type: String, default: "Flutter" },
     consoleTag: { type: String, default: "Flutter" },
     logoMime: { type: String, default: null },
@@ -339,6 +370,7 @@ function modelOf(name: string, schema: Schema): Model<any> {
 
 export const User = modelOf("User", userSchema);
 export const Session = modelOf("Session", sessionSchema);
+export const PendingRegistration = modelOf("PendingRegistration", pendingRegistrationSchema);
 export const Location = modelOf("Location", locationSchema);
 export const Node = modelOf("Node", nodeSchema);
 export const Allocation = modelOf("Allocation", allocationSchema);

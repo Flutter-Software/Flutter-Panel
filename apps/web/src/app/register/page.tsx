@@ -12,14 +12,23 @@ export default function RegisterPage() {
   const [initialized, setInitialized] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  // Default to the stricter wording until /auth/setup answers.
+  const [verifies, setVerifies] = useState(true);
 
   useEffect(() => {
     api<SetupResponse>("/api/v1/auth/setup")
       .then((result) => {
-        if (!result.data.initialized || result.data.sso?.passwordLogin === false) {
+        // Nothing to register here: a fresh panel claims its admin on /login,
+        // and sign-up can be closed by SSO-only mode or the registration switch.
+        if (
+          !result.data.initialized ||
+          result.data.sso?.passwordLogin === false ||
+          result.data.registration?.enabled === false
+        ) {
           router.replace("/login");
           return;
         }
+        setVerifies(result.data.registration?.requireEmailVerification !== false);
         setInitialized(true);
       })
       .catch(() => setInitialized(true));
@@ -28,7 +37,9 @@ export default function RegisterPage() {
   return (
     <AuthShell>
       <AuthHeading title="Create an account">
-        After you submit, we email you a 6-digit code to confirm the address is yours.
+        {verifies
+          ? "After you submit, we email you a 6-digit code to confirm the address is yours."
+          : "Your account is ready as soon as you submit."}
       </AuthHeading>
 
       <form

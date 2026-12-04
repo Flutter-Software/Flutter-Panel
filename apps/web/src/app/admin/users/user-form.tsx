@@ -2,8 +2,10 @@
 
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { Eye, EyeOff, LogIn, Shield, UserRound } from "lucide-react";
+import { Eye, EyeOff, LogIn, Shield, Trash2, UserRound } from "lucide-react";
 import { AdminError } from "@/components/admin-table";
+import { useAuth } from "@/components/auth-provider";
+import { confirm as confirmDialog } from "@/components/confirm-dialog";
 import {
   AdminCreateHeader,
   AdminSection,
@@ -32,6 +34,10 @@ export function UserForm({
   const [role, setRole] = useState<"user" | "admin">(initial?.role ?? "user");
   const [showPassword, setShowPassword] = useState(false);
   const [ssoPending, setSsoPending] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const { user: viewer } = useAuth();
+  // The API refuses self-deletion too; this just explains it up front.
+  const isSelf = Boolean(initial && viewer?.id === initial.id);
 
   const creating = mode === "create";
   const dirty = isDirty(
@@ -67,6 +73,30 @@ export function UserForm({
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not open the panel as this user");
       setSsoPending(false);
+    }
+  }
+
+  /**
+   * Permanently deletes the account after a confirm. The API refuses (and we
+   * show its message) if the user still owns servers or is the last admin.
+   */
+  async function onDelete() {
+    if (!initial) return;
+    const ok = await confirmDialog({
+      title: "Delete user",
+      description: `Delete ${initial.username} (${initial.email})? They are signed out everywhere, their API keys stop working and they lose access to servers they were added to. This can't be undone.`,
+      confirmLabel: "Delete user",
+    });
+    if (!ok) return;
+    setError(null);
+    setDeleting(true);
+    try {
+      await api(`/api/v1/admin/users/${initial.id}`, { method: "DELETE" });
+      router.push("/admin/users");
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't delete the user. Try again.");
+      setDeleting(false);
     }
   }
 
@@ -243,6 +273,31 @@ export function UserForm({
           ) : null}
         </AdminSection>
       </div>
+
+      {!creating && initial ? (
+        <AdminSection
+          icon={<Trash2 className="size-4" />}
+          title="Delete user"
+          description="Servers this user owns must be deleted or given to another owner first."
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-muted-foreground">
+              {isSelf
+                ? "You can't delete the account you're signed in with."
+                : "Removes the account, its sessions, API keys and subuser access. This can't be undone."}
+            </p>
+            <Button
+              type="button"
+              variant="danger"
+              disabled={deleting || pending || isSelf}
+              onClick={() => void onDelete()}
+            >
+              <Trash2 className="size-3.5" />
+              {deleting ? "Deleting…" : "Delete user"}
+            </Button>
+          </div>
+        </AdminSection>
+      ) : null}
 
       <SaveIsland
         visible={dirty || pending}

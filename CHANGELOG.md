@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.75
+
+### Users
+
+Admins can delete accounts from the bottom of a user's edit page. Deleting signs the user out everywhere and removes their API keys, one-time SSO links and subuser access; each server they were a subuser on logs "Removed <email>". The panel refuses to delete your own account, the last administrator, or anyone who still owns servers (delete those servers or change their owner first). `DELETE /api/v1/admin/users/:id`.
+
+### Registration
+
+Settings → Authentication has a new Registration card with two switches that save immediately:
+
+- **Allow registration** (on by default). Turning it off hides "Create an account" on the sign-in page, closes `/register`, and stops SSO from creating accounts for people the panel doesn't know yet (they see "There's no panel account for you yet"). Admins can still add users, server invites still work, and a brand-new panel can always create its first admin.
+- **Require email verification** (on by default). Turning it off lets new accounts sign in as soon as they register, with no SMTP needed. People who were waiting on a code can sign in too. The card warns when verification is on but email isn't set up, because sign-ups fail in that state.
+
+Email verification now holds a sign-up until it's confirmed instead of creating an unverified account straight away. Until the code is entered, nothing is created: the username and email stay free, the sign-up doesn't appear in the users list, and signing up again with the same email replaces it. Unconfirmed sign-ups are discarded after 24 hours. Signing in with the password of an unconfirmed sign-up goes to the code step. Each code allows 5 wrong tries before you need a new one. Unverified accounts created by older versions still verify the old way.
+
+`PATCH /api/v1/admin/settings/registration` takes `{ enabled, requireEmailVerification }`. `GET /api/v1/admin/settings` and the public `GET /api/v1/auth/setup` now include `registration`.
+
 ## 0.2.74
 
 ### Extensions

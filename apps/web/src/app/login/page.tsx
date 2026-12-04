@@ -21,16 +21,21 @@ export default function LoginPage() {
     buttonLabel: "Sign in with SSO",
     passwordLogin: true,
   });
+  // Assume open until /auth/setup says otherwise, matching older panels.
+  const [registrationOpen, setRegistrationOpen] = useState(true);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("error") === "sso") {
       setError("Single sign-on didn't finish. Try again, or sign in with your password if this panel allows it.");
+    } else if (params.get("error") === "sso-no-account") {
+      setError("There's no panel account for you yet, and this panel doesn't create accounts automatically. Ask an administrator to add you.");
     }
     api<SetupResponse>("/api/v1/auth/setup")
       .then((result) => {
         setInitialized(result.data.initialized);
         if (result.data.sso) setSso(result.data.sso);
+        if (result.data.registration) setRegistrationOpen(result.data.registration.enabled);
       })
       // If setup is unreachable, show the login form — not the first-admin
       // register screen. An empty panel still answers this endpoint.
@@ -217,7 +222,7 @@ export default function LoginPage() {
         </div>
       )}
 
-      {!totpToken && !setupMode && sso.passwordLogin ? (
+      {!totpToken && !setupMode && sso.passwordLogin && registrationOpen ? (
         <p className="mt-8 border-t border-border pt-5 text-sm text-muted-foreground">
           New here?{" "}
           <Link href="/register" className="font-medium text-primary hover:underline">

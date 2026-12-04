@@ -193,6 +193,23 @@ export const oidcSettingsSchema = z
     }
   });
 
+/**
+ * Admin → Settings → Authentication → Registration.
+ *
+ * - `enabled`: whether the public /register page can create accounts. Off
+ *   blocks self sign-up and new-user provisioning through SSO. Admins can still
+ *   create users, and server invites still work, because both are deliberate
+ *   actions by someone who is already trusted.
+ * - `requireEmailVerification`: whether a self-registered account must confirm
+ *   its email with a 6-digit code before it can sign in. Needs working SMTP.
+ */
+export const registrationSettingsSchema = z.object({
+  enabled: z.boolean(),
+  requireEmailVerification: z.boolean(),
+});
+
+export type RegistrationSettings = z.infer<typeof registrationSettingsSchema>;
+
 export const oidcDiscoveryTestSchema = z.object({
   issuer: z.string().trim().url().max(500),
 });
