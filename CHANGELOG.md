@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Extensions
+
+TypeScript, React and Svelte extension pages build again. 0.2.75 shipped an empty `tsconfig.json` at the panel root, and esbuild read it while bundling the panel's own `react`/`svelte` packages, so every compiled page showed "Build failed … tsconfig.json: Unexpected end of file in JSON". The file has been removed. Plain HTML and Rust (WebAssembly) pages were not affected.
+
 ## 0.2.75
 
 ### Users
